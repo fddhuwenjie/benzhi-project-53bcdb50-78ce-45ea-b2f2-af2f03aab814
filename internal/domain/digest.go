@@ -61,14 +61,59 @@ func CloneBatch(batch *CollationBatch) (*CollationBatch, error) {
 	clone := *batch
 	clone.Transcriptions = make(map[int]map[string]TranscriptionPage, len(batch.Transcriptions))
 	for pageNo, slots := range batch.Transcriptions {
-		// 槽位集合在正常命令路径中只由服务层维护，复制页级索引即可避免重复分配。
-		clone.Transcriptions[pageNo] = slots
+		copiedSlots := make(map[string]TranscriptionPage, len(slots))
+		for slot, page := range slots {
+			page.Lines = cloneTextLines(page.Lines)
+			copiedSlots[slot] = page
+		}
+		clone.Transcriptions[pageNo] = copiedSlots
 	}
-	clone.Discrepancies = append([]Discrepancy(nil), batch.Discrepancies...)
+	clone.Discrepancies = make([]Discrepancy, len(batch.Discrepancies))
+	for i := range batch.Discrepancies {
+		d := batch.Discrepancies[i]
+		d.Opinions = append([]ExpertOpinion(nil), batch.Discrepancies[i].Opinions...)
+		clone.Discrepancies[i] = d
+	}
 	clone.CandidatePages = make(map[int][]TextLine, len(batch.CandidatePages))
 	for pageNo, lines := range batch.CandidatePages {
-		clone.CandidatePages[pageNo] = lines
+		clone.CandidatePages[pageNo] = cloneTextLines(lines)
 	}
-	clone.InspectionRounds = append([]SampleInspection(nil), batch.InspectionRounds...)
+	if batch.Inspection != nil {
+		clone.Inspection = cloneInspection(batch.Inspection)
+	}
+	clone.InspectionRounds = make([]SampleInspection, len(batch.InspectionRounds))
+	for i := range batch.InspectionRounds {
+		clone.InspectionRounds[i] = *cloneInspection(&batch.InspectionRounds[i])
+	}
+	if batch.Manifest != nil {
+		manifest := *batch.Manifest
+		manifest.PageDigests = append([]PageDigest(nil), batch.Manifest.PageDigests...)
+		clone.Manifest = &manifest
+	}
+	if batch.SealedAt != nil {
+		sealedAt := *batch.SealedAt
+		clone.SealedAt = &sealedAt
+	}
 	return &clone, nil
+}
+
+func cloneTextLines(lines []TextLine) []TextLine {
+	if lines == nil {
+		return nil
+	}
+	return append([]TextLine(nil), lines...)
+}
+
+func cloneInspection(inspection *SampleInspection) *SampleInspection {
+	if inspection == nil {
+		return nil
+	}
+	copyInspection := *inspection
+	copyInspection.SamplePoints = append([]SamplePoint(nil), inspection.SamplePoints...)
+	copyInspection.Findings = append([]InspectionFinding(nil), inspection.Findings...)
+	if inspection.VerifiedAt != nil {
+		verifiedAt := *inspection.VerifiedAt
+		copyInspection.VerifiedAt = &verifiedAt
+	}
+	return &copyInspection
 }

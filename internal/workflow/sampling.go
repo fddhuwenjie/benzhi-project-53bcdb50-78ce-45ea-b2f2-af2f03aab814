@@ -13,20 +13,21 @@ func NewInspection(batch *domain.CollationBatch) (*domain.SampleInspection, erro
 		return nil, domain.Conflict("candidate_incomplete", "候选定稿尚未完整生成")
 	}
 	type candidate struct {
-		page, line int
-		text       string
+		PageNo int    `json:"page_no"`
+		LineNo int    `json:"line_no"`
+		Text   string `json:"text"`
 	}
 	var all []candidate
 	for page, lines := range batch.CandidatePages {
 		for _, line := range lines {
-			all = append(all, candidate{page, line.LineNo, domain.NormalizeText(line.Text)})
+			all = append(all, candidate{PageNo: page, LineNo: line.LineNo, Text: domain.NormalizeText(line.Text)})
 		}
 	}
 	sort.Slice(all, func(i, j int) bool {
-		if all[i].page != all[j].page {
-			return all[i].page < all[j].page
+		if all[i].PageNo != all[j].PageNo {
+			return all[i].PageNo < all[j].PageNo
 		}
-		return all[i].line < all[j].line
+		return all[i].LineNo < all[j].LineNo
 	})
 	seed, err := domain.DigestValue(all)
 	if err != nil {
@@ -55,8 +56,8 @@ func NewInspection(batch *domain.CollationBatch) (*domain.SampleInspection, erro
 		chosen[idx] = true
 		item := all[idx]
 		points = append(points, domain.SamplePoint{
-			ID: fmt.Sprintf("S-%02d-%s", len(points)+1, seed[:8]), PageNo: item.page,
-			LineNo: item.line, Expected: item.text,
+			ID: fmt.Sprintf("S-%02d-%s", len(points)+1, seed[:8]), PageNo: item.PageNo,
+			LineNo: item.LineNo, Expected: item.Text,
 		})
 	}
 	sort.Slice(points, func(i, j int) bool {

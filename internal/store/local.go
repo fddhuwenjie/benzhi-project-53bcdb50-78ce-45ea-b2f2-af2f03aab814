@@ -20,7 +20,14 @@ type LocalStore struct {
 	transactionPath string
 	state           diskState
 	events          []domain.AuditEvent
+	poisoned        bool
+	poisonCause     error
 }
+
+// ErrStorePoisoned 报告存储实例在提交过程中遇到不可恢复的故障：
+// 审计事件已落盘，但仓库快照替换失败。内存状态可能与磁盘不一致，
+// 因此实例拒绝继续写入，直至进程重启并完成待提交事务恢复。
+var ErrStorePoisoned = errors.New("store poisoned: commit failed after audit append, restart required")
 
 func Open(dir string) (*LocalStore, error) {
 	if dir == "" {
@@ -107,6 +114,9 @@ func (s *LocalStore) LookupRequest(requestID, commandHash string) (*domain.Comma
 func (s *LocalStore) Commit(batch *domain.CollationBatch, requestID, commandHash, eventType string, payload any, result domain.CommandResult) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.poisoned {
+		return fmt.Errorf("%w: %v", ErrStorePoisoned, s.poisonCause)
+	}
 	if record, ok := s.state.Idempotency[requestID]; ok {
 		if record.CommandHash != commandHash {
 			return domain.Conflict("request_id_reused", "request_id 已用于不同命令")
@@ -144,15 +154,31 @@ func (s *LocalStore) Commit(batch *domain.CollationBatch, requestID, commandHash
 	if err := appendEvent(s.auditPath, event); err != nil {
 		return err
 	}
+	// 从此处起审计事件已经落盘。若仓库快照原子替换或后续步骤失败，
+	// 内存状态将落后于磁盘审计链。后续命令绝不能在陈旧序号上成功，
+	// 否则重启时将因审计序号重复而无法通过完整性校验。因此一旦在此
+	// 之后发生任何失败，即将实例标记为中毒：拒绝继续写入并暴露不可
+	// 用状态，促使进程重启并借助待提交事务恢复到与磁盘一致的状态。
 	if err := writeJSONAtomic(s.statePath, next); err != nil {
-		return err
+		s.poison(ErrStorePoisoned, err)
+		return fmt.Errorf("%w: %v", ErrStorePoisoned, err)
 	}
 	if err := s.clearPending(); err != nil {
-		return err
+		s.poison(ErrStorePoisoned, err)
+		return fmt.Errorf("%w: %v", ErrStorePoisoned, err)
 	}
 	s.state = next
 	s.events = append(s.events, event)
 	return nil
+}
+
+// poison 将存储实例标记为不可用，使后续提交与完整性校验立即失败。
+// 这避免了在审计事件已落盘但仓库快照未替换时，内存状态落后于磁盘
+// 而仍然接受写入，从而产生重复审计序号。
+func (s *LocalStore) poison(cause error, detail error) {
+	s.poisoned = true
+	s.poisonCause = detail
+	_ = cause
 }
 
 func (s *LocalStore) AuditForBatch(batchID string) ([]domain.AuditEvent, error) {

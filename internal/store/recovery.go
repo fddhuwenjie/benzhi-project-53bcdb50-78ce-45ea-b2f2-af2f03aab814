@@ -9,6 +9,9 @@ import (
 func (s *LocalStore) Verify() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.poisoned {
+		return fmt.Errorf("%w: %v", ErrStorePoisoned, s.poisonCause)
+	}
 	if err := verifyEvents(s.events); err != nil {
 		return err
 	}
